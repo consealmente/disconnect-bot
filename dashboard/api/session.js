@@ -3,7 +3,7 @@ const snowflake = value => typeof value === 'string' && /^[1-9]\d{14,19}$/.test(
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   if (req.method !== 'POST') return res.status(405).end();
-  const { app, session, action, trigger, targets } = req.body || {};
+  const { app, session, action, trigger, targets, continuous } = req.body || {};
   if (!snowflake(app) || typeof session !== 'string' || !/^[A-Za-z0-9_.-]{20,500}$/.test(session))
     return res.status(400).json({error:'Open your private link from /dashboard.'});
   const url = 'https://discord.com/api/v10/webhooks/' + app + '/' + session + '/messages/@original';
@@ -16,7 +16,7 @@ module.exports = async (req, res) => {
     if (!Array.isArray(targets) || targets.length > 75 || !targets.every(snowflake) ||
         (targets.length && (!snowflake(trigger) || targets.includes(trigger))))
       return res.status(400).json({error:'Check the joining ID and target IDs. Choose up to 75 different targets.'});
-    const edit = {state:'pending', trigger:targets.length ? trigger : '', targets:[...new Set(targets)]};
+    const edit = {state:'pending', continuous:continuous === true, trigger:targets.length ? trigger : '', targets:[...new Set(targets)]};
     const reply = await fetch(url, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:JSON.stringify(edit),allowed_mentions:{parse:[]}})});
     if (!reply.ok) return res.status(502).json({error:'Discord could not accept this change. Try again.'});
     return res.json(edit);
