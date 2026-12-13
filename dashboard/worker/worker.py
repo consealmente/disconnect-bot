@@ -36,6 +36,14 @@ if hosted:
 
 db.execute("CREATE TABLE IF NOT EXISTS rules (guild TEXT PRIMARY KEY, target TEXT, trigger TEXT)")
 db.execute("CREATE TABLE IF NOT EXISTS dashboard_versions (guild TEXT PRIMARY KEY, version INTEGER NOT NULL)")
+db.execute("CREATE TABLE IF NOT EXISTS modes (guild TEXT PRIMARY KEY, continuous INTEGER NOT NULL)")
+
+
+def is_continuous(guild):
+    row = db.execute("SELECT continuous FROM modes WHERE guild=?", (str(guild),)).fetchone()
+    return bool(row[0]) if row else False
+
+
 DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "https://disconnect-bot-death16.vercel.app").rstrip("/")
 
 
@@ -44,7 +52,7 @@ def version(guild):
     return row[0] if row else 0
 
 
-def save(guild, trigger, targets):
+def save(guild, trigger, targets, continuous=False):
     global etag
     for attempt in range(3):
         if hosted:
@@ -52,13 +60,16 @@ def save(guild, trigger, targets):
             if stored:
                 db.deserialize(base64.b64decode(stored["data"]))
                 etag = stored["etag"]
+        db.execute("CREATE TABLE IF NOT EXISTS modes (guild TEXT PRIMARY KEY, continuous INTEGER NOT NULL)")
         try:
             with db:
                 db.execute("INSERT OR REPLACE INTO dashboard_versions VALUES (?, ?)", (guild, version(guild) + 1))
                 if targets:
                     db.execute("INSERT OR REPLACE INTO rules VALUES (?, ?, ?)", (guild, ",".join(targets), trigger))
+                    db.execute("INSERT OR REPLACE INTO modes VALUES (?, ?)", (guild, int(continuous)))
                 else:
                     db.execute("DELETE FROM rules WHERE guild=?", (guild,))
+                    db.execute("DELETE FROM modes WHERE guild=?", (guild,))
                 if hosted:
                     etag = snapshot("write", etag, data=db.serialize())["etag"]
             return
@@ -90,15 +101,16 @@ def valid_id(value):
 @app_commands.default_permissions(administrator=True)
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(target_id="Member ID to disconnect", trigger_id="Joining member ID; leave blank for any other member")
-async def voice_rule(interaction: discord.Interaction, target_id: str, trigger_id: str | None = None):
+async def voice_rule(interaction: discord.Interaction, target_id: str, trigger_id: str | None = None, continuous: bool = False):
     if not valid_id(target_id) or (trigger_id is not None and not valid_id(trigger_id)):
         return await interaction.response.send_message("Paste a numeric Discord user ID in each ID field.", ephemeral=True)
     if target_id == trigger_id:
         return await interaction.response.send_message("Choose two different members.", ephemeral=True)
-    save(str(interaction.guild_id), trigger_id, [target_id])
+    save(str(interaction.guild_id), trigger_id, [target_id], continuous)
     who = f"<@{trigger_id}>" if trigger_id else "any other member"
-    await interaction.response.send_message(f"Saved. While {who} shares a voice channel with <@{target_id}>, I’ll disconnect <@{target_id}>.", ephemeral=True)
-    await enforce_existing(interaction.guild)
+    await interaction.response.send_message(f"Saved. Continuous mode: {continuous}. Trigger: {who}. Target: <@{target_id}>.", ephemeral=True)
+    if continuous:
+        await enforce_existing(interaction.guild)
 
 
 @commands.command(description="Turn off automatic voice disconnects for this server.")
@@ -120,15 +132,20 @@ async def command_error(interaction, error):
             await interaction.response.send_message("Command failed. Check the bot console.", ephemeral=True)
 
 
-async def enforce_rule(guild, channel):
+async def enforce_rule(guild, channel, joining=None):
     rule = db.execute("SELECT target, trigger FROM rules WHERE guild = ?", (str(guild.id),)).fetchone()
     if not rule:
         return
     target_ids, trigger_id = rule
+    if not is_continuous(guild.id):
+        if joining is None or (trigger_id and str(joining.id) != trigger_id):
+            return
     occupants = list(channel.members)
     if trigger_id and not any(str(m.id) == trigger_id for m in occupants):
         return
     for target in occupants:
+        if joining is not None and not is_continuous(guild.id) and target.id == joining.id:
+            continue
         if str(target.id) not in target_ids.split(","):
             continue
         if not trigger_id and not any(m.id != target.id for m in occupants):
@@ -148,7 +165,7 @@ async def enforce_rule(guild, channel):
 @bot.event
 async def on_voice_state_update(member, before, after):
     if after.channel is not None and before.channel != after.channel:
-        await enforce_rule(member.guild, after.channel)
+        await enforce_rule(member.guild, after.channel, member)
 
 
 async def enforce_existing(guild):
@@ -170,7 +187,7 @@ async def dashboard(interaction: discord.Interaction):
     guild = str(interaction.guild_id)
     revision = version(guild)
     rule = db.execute("SELECT trigger,target FROM rules WHERE guild=?", (guild,)).fetchone()
-    initial = {"state": "open", "trigger": (rule[0] or "") if rule else "", "targets": rule[1].split(",") if rule else []}
+    initial = {"state": "open", "continuous": is_continuous(guild), "trigger": (rule[0] or "") if rule else "", "targets": rule[1].split(",") if rule else []}
     link = DASHBOARD_URL + "/#" + urlencode({"app": interaction.application_id, "session": interaction.token})
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Open private dashboard", url=link))
@@ -197,9 +214,9 @@ async def dashboard(interaction: discord.Interaction):
             if version(guild) != revision:
                 result = "Rule changed since opening. Run /dashboard again."
             else:
-                save(guild, trigger, targets)
+                save(guild, trigger, targets, edit.get("continuous") is True)
                 result = "Rule saved." if targets else "Rule disabled."
-                if targets:
+                if targets and edit.get("continuous") is True:
                     await enforce_existing(interaction.guild)
         except (AttributeError, TypeError, KeyError, ValueError):
             result = "Invalid rule. Open a new dashboard."
