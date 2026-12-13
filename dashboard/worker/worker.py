@@ -86,7 +86,8 @@ async def voice_rule(interaction: discord.Interaction, target_id: str, trigger_i
         return await interaction.response.send_message("Choose two different members.", ephemeral=True)
     save(str(interaction.guild_id), trigger_id, [target_id])
     who = f"<@{trigger_id}>" if trigger_id else "any other member"
-    await interaction.response.send_message(f"Saved. When {who} joins the channel occupied by <@{target_id}>, I’ll disconnect <@{target_id}>.", ephemeral=True)
+    await interaction.response.send_message(f"Saved. While {who} shares a voice channel with <@{target_id}>, I’ll disconnect <@{target_id}>.", ephemeral=True)
+    await enforce_existing(interaction.guild)
 
 
 @commands.command(description="Turn off automatic voice disconnects for this server.")
@@ -108,29 +109,46 @@ async def command_error(interaction, error):
             await interaction.response.send_message("Command failed. Check the bot console.", ephemeral=True)
 
 
-@bot.event
-async def on_voice_state_update(member, before, after):
-    channel = after.channel
-    if channel is None or before.channel == channel:
-        return
-    rule = db.execute("SELECT target, trigger FROM rules WHERE guild = ?", (str(member.guild.id),)).fetchone()
+async def enforce_rule(guild, channel):
+    rule = db.execute("SELECT target, trigger FROM rules WHERE guild = ?", (str(guild.id),)).fetchone()
     if not rule:
         return
-    target_id, trigger_id = rule
-    if trigger_id and str(member.id) != trigger_id:
+    target_ids, trigger_id = rule
+    occupants = list(channel.members)
+    if trigger_id and not any(str(m.id) == trigger_id for m in occupants):
         return
-
-    async def disconnect(raw_id):
-        target = member.guild.get_member(int(raw_id))
-        if target is None or target == member or not target.voice or target.voice.channel != channel:
+    for target in occupants:
+        if str(target.id) not in target_ids.split(","):
+            continue
+        if not trigger_id and not any(m.id != target.id for m in occupants):
+            continue
+        if not target.voice or target.voice.channel != channel:
+            continue
+        if db.execute("SELECT target, trigger FROM rules WHERE guild = ?", (str(guild.id),)).fetchone() != rule:
+            return
+        if trigger_id and not any(str(m.id) == trigger_id for m in channel.members):
             return
         try:
-            await target.move_to(None, reason=f"Voice rule triggered by member {member.id}")
+            await target.move_to(None, reason="Active administrator voice rule")
         except discord.HTTPException as error:
-            logging.warning("Disconnect failed for %s in channel %s: %s", raw_id, channel.id, error)
+            logging.warning("Disconnect failed for %s in channel %s: %s", target.id, channel.id, error)
 
-    if member.voice and member.voice.channel == channel:
-        await asyncio.gather(*(disconnect(raw_id) for raw_id in target_id.split(",")))
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    if after.channel is not None and before.channel != after.channel:
+        await enforce_rule(member.guild, after.channel)
+
+
+async def enforce_existing(guild):
+    for channel in [*guild.voice_channels, *guild.stage_channels]:
+        await enforce_rule(guild, channel)
+
+
+@bot.event
+async def on_ready():
+    for guild in bot.guilds:
+        await enforce_existing(guild)
 
 
 @commands.command(description="Open the private voice rule dashboard.")
@@ -170,6 +188,8 @@ async def dashboard(interaction: discord.Interaction):
             else:
                 save(guild, trigger, targets)
                 result = "Rule saved." if targets else "Rule disabled."
+                if targets:
+                    await enforce_existing(interaction.guild)
         except (AttributeError, TypeError, KeyError, ValueError):
             result = "Invalid rule. Open a new dashboard."
         await interaction.edit_original_response(content=json.dumps({"state":"done","message":result}), view=None)
