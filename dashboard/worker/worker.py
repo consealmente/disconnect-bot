@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 import discord
@@ -54,7 +55,7 @@ def version(guild):
 
 def save(guild, trigger, targets, continuous=False):
     global etag, db
-    for attempt in range(3):
+    for attempt in range(5):
         if hosted:
             stored = snapshot("read")
             if stored:
@@ -81,8 +82,9 @@ def save(guild, trigger, targets, continuous=False):
                     etag = snapshot("write", etag, data=db.serialize())["etag"]
             return
         except subprocess.CalledProcessError:
-            if attempt == 2:
+            if attempt == 4:
                 raise
+            time.sleep(0.25 * (attempt + 1))
 
 
 intents = discord.Intents.none()
@@ -137,6 +139,8 @@ async def command_error(interaction, error):
         logging.error("Slash command failed", exc_info=error)
         if not interaction.response.is_done():
             await interaction.response.send_message("Command failed. Check the bot console.", ephemeral=True)
+        else:
+            await interaction.followup.send("Command failed. Please retry.", ephemeral=True)
 
 
 async def enforce_rule(guild, channel, joining=None):
@@ -195,14 +199,17 @@ async def dashboard(interaction: discord.Interaction):
     allowed = {}
     for candidate in bot.guilds:
         try:
-            member = await candidate.fetch_member(interaction.user.id)
-        except discord.HTTPException:
+            member = interaction.user if candidate.id == interaction.guild_id else await asyncio.wait_for(candidate.fetch_member(interaction.user.id), timeout=3)
+        except (discord.HTTPException, asyncio.TimeoutError):
             continue
         if member.guild_permissions.administrator:
             key = str(candidate.id)
             rule = db.execute("SELECT trigger,target FROM rules WHERE guild=?", (key,)).fetchone()
             allowed[key] = {"id": key, "name": candidate.name[:60], "revision": version(key), "continuous": is_continuous(key), "trigger": (rule[0] or "") if rule else "", "targets": rule[1].split(",") if rule else []}
     guild = str(interaction.guild_id)
+    if guild not in allowed:
+        await interaction.edit_original_response(content="Administrator access could not be verified. Please retry.")
+        return
     initial = {"state": "open", **allowed[guild], "servers": [{"id": x["id"], "name": x["name"]} for x in allowed.values()]}
     if len(json.dumps(initial, separators=(",", ":"))) > 1900:
         initial["servers"] = [{"id": guild, "name": interaction.guild.name[:60]}]
@@ -252,6 +259,9 @@ async def dashboard(interaction: discord.Interaction):
                 result = "Rule saved." if targets else "Rule disabled."
                 if targets and edit.get("continuous") is True:
                     await enforce_existing(selected_guild)
+        except (subprocess.SubprocessError, sqlite3.Error):
+            logging.exception("Dashboard storage failure")
+            result = "Storage temporarily unavailable. Run /dashboard again; change not confirmed."
         except (AttributeError, TypeError, KeyError, ValueError, discord.HTTPException):
             result = "Invalid rule. Open a new dashboard."
         await interaction.edit_original_response(content=json.dumps({"state":"done","message":result}), view=None)
