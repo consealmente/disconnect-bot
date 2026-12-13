@@ -16,6 +16,7 @@ function startEditor() {
   function displayDraft(draft) {
     el('trigger').value = draft.trigger;
     el('targets').value = draft.targets;
+    el('continuous').checked = draft.continuous === true;
     counts();
   }
   const params = new URLSearchParams(location.hash.slice(1));
@@ -26,7 +27,7 @@ function startEditor() {
   const counts = () => { el('count').textContent = ids().length + ' / 75'; };
   el('targets').addEventListener('input', counts);
   function lock(value) {
-    for (const id of ['save','off','trigger','targets']) el(id).disabled = value;
+    for (const id of ['save','off','trigger','targets','continuous']) el(id).disabled = value;
   }
   async function call(action, data = {}) {
     const response = await fetch('/api/session',{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({app,session,action,...data})});
@@ -44,6 +45,7 @@ function startEditor() {
       } else if (rule.state === 'done') status(rule.message);
       else if (rule.state === 'open') {
         el('trigger').value = rule.trigger;
+        el('continuous').checked = rule.continuous === true;
         el('targets').value = rule.targets.join('\n');
         counts(); lock(false);
         status('Connected to your private Discord session.');
@@ -66,7 +68,7 @@ function startEditor() {
   async function submit(targets) {
     lock(true);
     try {
-      await call('save',{trigger:el('trigger').value.trim(),targets});
+      await call('save',{trigger:el('trigger').value.trim(),targets,continuous:el('continuous').checked});
       await refresh();
     } catch (err) { status(err.message); lock(false); }
   }
@@ -75,7 +77,7 @@ function startEditor() {
     if (!ids().length) return status('Enter at least one target ID.');
     if (!app || !session) {
       try {
-        localStorage.setItem(draftKey, JSON.stringify({trigger:el('trigger').value, targets:el('targets').value}));
+        localStorage.setItem(draftKey, JSON.stringify({trigger:el('trigger').value, targets:el('targets').value,continuous:el('continuous').checked}));
         status('Draft saved in this browser. Run /dashboard in Discord, open the private link in this browser, then choose Use my draft.');
       } catch { status('Browser storage is unavailable. Copy your IDs before opening /dashboard.'); }
       return;
