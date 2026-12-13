@@ -1,4 +1,4 @@
-import {get, put} from '@vercel/blob';
+import {get, put, head} from '@vercel/blob';
 import {readFileSync} from 'node:fs';
 
 const path = 'voice-control/rules.sqlite3';
@@ -10,7 +10,10 @@ if (operation === 'read') {
   } else {
     if (result.statusCode !== 200) throw new Error('Cannot load stored rules');
     const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
-    console.log(JSON.stringify({etag:result.blob.etag, data:bytes.toString('base64')}));
+    const metadata = await head(path);
+    const normalize = value => value.replace(/^W\//, '');
+    if (normalize(metadata.etag) !== normalize(result.blob.etag)) throw new Error('Snapshot changed during read; retry');
+    console.log(JSON.stringify({etag:metadata.etag, data:bytes.toString('base64')}));
   }
 } else if (operation === 'write') {
   const result = await put(path, readFileSync(0), {access:'private', addRandomSuffix:false,
