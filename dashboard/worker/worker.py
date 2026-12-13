@@ -53,12 +53,19 @@ def version(guild):
 
 
 def save(guild, trigger, targets, continuous=False):
-    global etag
+    global etag, db
     for attempt in range(3):
         if hosted:
             stored = snapshot("read")
             if stored:
-                db.deserialize(base64.b64decode(stored["data"]))
+                fresh = sqlite3.connect(":memory:")
+                fresh.deserialize(base64.b64decode(stored["data"]))
+                fresh.execute("CREATE TABLE IF NOT EXISTS rules (guild TEXT PRIMARY KEY, target TEXT, trigger TEXT)")
+                fresh.execute("CREATE TABLE IF NOT EXISTS dashboard_versions (guild TEXT PRIMARY KEY, version INTEGER NOT NULL)")
+                fresh.execute("CREATE TABLE IF NOT EXISTS modes (guild TEXT PRIMARY KEY, continuous INTEGER NOT NULL)")
+                fresh.commit()
+                db.close()
+                db = fresh
                 etag = stored["etag"]
         db.execute("CREATE TABLE IF NOT EXISTS modes (guild TEXT PRIMARY KEY, continuous INTEGER NOT NULL)")
         try:
