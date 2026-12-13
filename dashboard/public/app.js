@@ -29,7 +29,7 @@ function startEditor() {
   el('continuous').addEventListener('change', updateMode);
   el('targets').addEventListener('input', counts);
   function lock(value) {
-    for (const id of ['save','off','trigger','targets','continuous']) el(id).disabled = value;
+    for (const id of ['save','off','trigger','targets','continuous','server']) el(id).disabled = value;
   }
   async function call(action, data = {}) {
     const response = await fetch('/api/session',{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({app,session,action,...data})});
@@ -41,11 +41,13 @@ function startEditor() {
     lock(true);
     try {
       const rule = await call('read');
-      if (rule.state === 'pending') {
+      if (rule.state === 'pending' || rule.state === 'select') {
         status('Waiting for the bot to apply your change…');
         setTimeout(refresh, 2500);
       } else if (rule.state === 'done') { el('session-state').textContent = 'Session complete'; status(rule.message + ' Run /dashboard to make another change.'); }
       else if (rule.state === 'open') {
+        el('server').replaceChildren(...(rule.servers || []).map(server => new Option(server.name,server.id)));
+        el('server').value = rule.id || '';
         el('trigger').value = rule.trigger;
         el('continuous').checked = rule.continuous === true;
         el('targets').value = rule.targets.join('\n');
@@ -68,6 +70,7 @@ function startEditor() {
       }
     } catch (err) { status(err.message); }
   }
+  el('server').onchange = async () => { const guild = el('server').value; lock(true); try { await call('select',{guild}); await refresh(); } catch(err) { status(err.message); lock(false); } };
   async function submit(targets) {
     lock(true);
     try {
@@ -95,6 +98,7 @@ function startEditor() {
   } else {
     lock(false);
     el('off').hidden = true;
+    el('server').disabled = true;
     el('save').textContent = 'Save draft';
     const draft = getDraft();
     if (draft) displayDraft(draft);
