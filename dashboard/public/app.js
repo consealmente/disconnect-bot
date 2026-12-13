@@ -24,7 +24,9 @@ function startEditor() {
   history.replaceState(null, '', location.pathname);
   const ids = () => [...new Set(el('targets').value.trim().split(/[\s,]+/).filter(Boolean))];
   const status = msg => { el('status').textContent = msg; };
-  const counts = () => { el('count').textContent = ids().length + ' / 75'; };
+  const counts = () => { el('count').textContent = ids().length + ' / 75'; el('target-state').textContent = ids().length; updateMode(); };
+  function updateMode() { const on = el('continuous').checked; el('mode-state').textContent = on ? 'Continuous' : 'On arrival'; el('mode-help').textContent = on ? 'Disconnect targets again whenever they rejoin the trigger member’s channel.' : 'Disconnect only when the joining member enters.'; }
+  el('continuous').addEventListener('change', updateMode);
   el('targets').addEventListener('input', counts);
   function lock(value) {
     for (const id of ['save','off','trigger','targets','continuous']) el(id).disabled = value;
@@ -42,12 +44,13 @@ function startEditor() {
       if (rule.state === 'pending') {
         status('Waiting for the bot to apply your change…');
         setTimeout(refresh, 2500);
-      } else if (rule.state === 'done') status(rule.message);
+      } else if (rule.state === 'done') { el('session-state').textContent = 'Session complete'; status(rule.message + ' Run /dashboard to make another change.'); }
       else if (rule.state === 'open') {
         el('trigger').value = rule.trigger;
         el('continuous').checked = rule.continuous === true;
         el('targets').value = rule.targets.join('\n');
         counts(); lock(false);
+        el('session-state').textContent = 'Connected';
         status('Connected to your private Discord session.');
         const draft = getDraft();
         if (draft && !el('use-draft')) {
@@ -87,6 +90,7 @@ function startEditor() {
   el('off').onclick = () => { if (confirm('Disable this server’s disconnect rule?')) submit([]); };
   lock(true);
   if (app && session) {
+    el('session-state').textContent = 'Connecting';
     refresh();
   } else {
     lock(false);
