@@ -191,14 +191,25 @@ async def on_ready():
 @app_commands.default_permissions(administrator=True)
 @app_commands.checks.has_permissions(administrator=True)
 async def dashboard(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    allowed = {}
+    for candidate in bot.guilds:
+        try:
+            member = await candidate.fetch_member(interaction.user.id)
+        except discord.HTTPException:
+            continue
+        if member.guild_permissions.administrator:
+            key = str(candidate.id)
+            rule = db.execute("SELECT trigger,target FROM rules WHERE guild=?", (key,)).fetchone()
+            allowed[key] = {"id": key, "name": candidate.name[:60], "revision": version(key), "continuous": is_continuous(key), "trigger": (rule[0] or "") if rule else "", "targets": rule[1].split(",") if rule else []}
     guild = str(interaction.guild_id)
-    revision = version(guild)
-    rule = db.execute("SELECT trigger,target FROM rules WHERE guild=?", (guild,)).fetchone()
-    initial = {"state": "open", "continuous": is_continuous(guild), "trigger": (rule[0] or "") if rule else "", "targets": rule[1].split(",") if rule else []}
+    initial = {"state": "open", **allowed[guild], "servers": [{"id": x["id"], "name": x["name"]} for x in allowed.values()]}
+    if len(json.dumps(initial, separators=(",", ":"))) > 1900:
+        initial["servers"] = [{"id": guild, "name": interaction.guild.name[:60]}]
     link = DASHBOARD_URL + "/#" + urlencode({"app": interaction.application_id, "session": interaction.token})
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Open private dashboard", url=link))
-    await interaction.response.send_message(json.dumps(initial, separators=(",", ":")), ephemeral=True, view=view)
+    await interaction.edit_original_response(content=json.dumps(initial, separators=(",", ":")), view=view)
     # Fetch a fresh copy on each poll; original_response() caches its first result.
     for _ in range(165):
         await asyncio.sleep(5)
@@ -210,8 +221,24 @@ async def dashboard(interaction: discord.Interaction):
             continue
         try:
             edit = json.loads(message.content)
+            if edit.get("state") == "select":
+                selected = edit.get("guild")
+                if selected in allowed:
+                    payload = {"state": "open", **allowed[selected], "servers": initial["servers"]}
+                    await interaction.edit_original_response(content=json.dumps(payload, separators=(",", ":")), view=view)
+                continue
             if edit.get("state") != "pending":
                 continue
+            guild = edit.get("guild", str(interaction.guild_id))
+            if guild not in allowed:
+                raise ValueError
+            selected_guild = bot.get_guild(int(guild))
+            if selected_guild is None:
+                raise ValueError
+            admin = await selected_guild.fetch_member(interaction.user.id)
+            if not admin.guild_permissions.administrator:
+                raise ValueError
+            revision = allowed[guild]["revision"]
             targets = list(dict.fromkeys(edit["targets"]))
             trigger = edit["trigger"]
             if len(targets) > 75 or any(not valid_id(item) for item in targets):
@@ -224,8 +251,8 @@ async def dashboard(interaction: discord.Interaction):
                 save(guild, trigger, targets, edit.get("continuous") is True)
                 result = "Rule saved." if targets else "Rule disabled."
                 if targets and edit.get("continuous") is True:
-                    await enforce_existing(interaction.guild)
-        except (AttributeError, TypeError, KeyError, ValueError):
+                    await enforce_existing(selected_guild)
+        except (AttributeError, TypeError, KeyError, ValueError, discord.HTTPException):
             result = "Invalid rule. Open a new dashboard."
         await interaction.edit_original_response(content=json.dumps({"state":"done","message":result}), view=None)
         return
