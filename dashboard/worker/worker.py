@@ -46,14 +46,25 @@ def version(guild):
 
 def save(guild, trigger, targets):
     global etag
-    with db:
-        db.execute("INSERT OR REPLACE INTO dashboard_versions VALUES (?, ?)", (guild, version(guild) + 1))
-        if targets:
-            db.execute("INSERT OR REPLACE INTO rules VALUES (?, ?, ?)", (guild, ",".join(targets), trigger))
-        else:
-            db.execute("DELETE FROM rules WHERE guild=?", (guild,))
+    for attempt in range(3):
         if hosted:
-            etag = snapshot("write", etag, data=db.serialize())["etag"]
+            stored = snapshot("read")
+            if stored:
+                db.deserialize(base64.b64decode(stored["data"]))
+                etag = stored["etag"]
+        try:
+            with db:
+                db.execute("INSERT OR REPLACE INTO dashboard_versions VALUES (?, ?)", (guild, version(guild) + 1))
+                if targets:
+                    db.execute("INSERT OR REPLACE INTO rules VALUES (?, ?, ?)", (guild, ",".join(targets), trigger))
+                else:
+                    db.execute("DELETE FROM rules WHERE guild=?", (guild,))
+                if hosted:
+                    etag = snapshot("write", etag, data=db.serialize())["etag"]
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
 
 
 intents = discord.Intents.none()
